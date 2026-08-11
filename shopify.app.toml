@@ -2,7 +2,7 @@
 
 client_id = "d1f782c9c1a9dd71d22e29a94310eddc"
 name = "searchspring-live-pricing"
-application_url = "https://searchspring-live-pricing.onrender.com"
+application_url = "https://searchspring-pricing.onrender.com"
 embedded = true
 
 [access_scopes]
@@ -46,9 +46,9 @@ api_version = "2026-10"
 
 [auth]
 redirect_urls = [
-  "https://searchspring-live-pricing.onrender.com/auth/callback",
-  "https://searchspring-live-pricing.onrender.com/auth/shopify/callback",
-  "https://searchspring-live-pricing.onrender.com/api/auth/callback"
+  "https://searchspring-pricing.onrender.com/auth/callback",
+  "https://searchspring-pricing.onrender.com/auth/shopify/callback",
+  "https://searchspring-pricing.onrender.com/api/auth/callback"
 ]
 
 [build]

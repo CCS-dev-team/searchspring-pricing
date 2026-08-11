@@ -17,9 +17,39 @@ function numericToGid(type: string, id: string) {
 
 function gidToNumericId(gid: string | null | undefined) {
   if (!gid) return null;
+
   const parts = gid.split("/");
   return parts[parts.length - 1] || null;
 }
+
+function normaliseGroup(value: string | null | undefined) {
+  return value?.trim().toLowerCase() || null;
+}
+
+type CompanyLocationAssignment = {
+  companyLocation?: {
+    id?: string | null;
+    name?: string | null;
+    metafield?: {
+      value?: string | null;
+    } | null;
+  } | null;
+  role?: {
+    name?: string | null;
+  } | null;
+};
+
+type CustomerAccessResponse = {
+  data?: {
+    customer?: {
+      companyContactProfiles?: Array<{
+        roleAssignments?: {
+          nodes?: CompanyLocationAssignment[] | null;
+        } | null;
+      }> | null;
+    } | null;
+  } | null;
+};
 
 const CUSTOMER_ACCESS_QUERY = `#graphql
   query CustomerB2BAccess($id: ID!) {
@@ -32,6 +62,9 @@ const CUSTOMER_ACCESS_QUERY = `#graphql
             companyLocation {
               id
               name
+              metafield(namespace: "custom", key: "searchspring") {
+                value
+              }
             }
             role {
               id
@@ -79,16 +112,18 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   }
 
   const url = new URL(request.url);
+
   const shop = url.searchParams.get("shop");
   const loggedInCustomerId = url.searchParams.get("logged_in_customer_id");
-  const requestedLocationId = url.searchParams.get("company_location_id");
   const rawIds = url.searchParams.get("ids") || "";
+  const requestedGroup = normaliseGroup(url.searchParams.get("group"));
 
   if (!shop) {
     return json({ ok: false, error: "Missing shop parameter" }, 400);
   }
 
   let admin;
+
   try {
     const auth = await unauthenticated.admin(shop);
     admin = auth.admin;
@@ -108,13 +143,27 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     return json({ ok: false, error: "Missing ids parameter" }, 400);
   }
 
+  /*
+   * Preserve existing guest behaviour:
+   * public/guest shoppers receive no contextual B2B prices.
+   */
   if (!loggedInCustomerId) {
     return json({});
   }
 
+  if (!requestedGroup) {
+    return json(
+      {
+        ok: false,
+        error: "Missing group parameter",
+      },
+      400,
+    );
+  }
+
   const requestedIds = rawIds
     .split(",")
-    .map((s) => s.trim())
+    .map((id) => id.trim())
     .filter(Boolean);
 
   if (!requestedIds.length) {
@@ -125,27 +174,57 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     gid: string;
     id: string | null;
     name: string;
+    group: string | null;
     role: string;
   }> = [];
 
   try {
     const customerGid = numericToGid("Customer", loggedInCustomerId);
+
     const accessResponse = await admin.graphql(CUSTOMER_ACCESS_QUERY, {
       variables: { id: customerGid },
     });
-    const accessJson = await accessResponse.json();
+
+      const accessJson =
+      (await accessResponse.json()) as CustomerAccessResponse;
 
     const assignments =
-      accessJson?.data?.customer?.companyContactProfiles?.flatMap(
-        (profile: any) => profile.roleAssignments?.nodes ?? [],
+      accessJson.data?.customer?.companyContactProfiles?.flatMap(
+        (profile) => profile.roleAssignments?.nodes ?? [],
       ) ?? [];
 
-    allowedLocations = assignments.map((assignment: any) => ({
-      gid: assignment.companyLocation.id,
-      id: gidToNumericId(assignment.companyLocation.id),
-      name: assignment.companyLocation.name,
-      role: assignment.role?.name ?? "unknown",
-    }));
+    /*
+     * A customer can potentially have more than one role assignment
+     * for the same company location. Deduplicate by Shopify location GID.
+     */
+    const locationsByGid = new Map<
+      string,
+      {
+        gid: string;
+        id: string | null;
+        name: string;
+        group: string | null;
+        role: string;
+      }
+    >();
+
+    for (const assignment of assignments) {
+      const location = assignment?.companyLocation;
+
+      if (!location?.id) {
+        continue;
+      }
+
+      locationsByGid.set(location.id, {
+        gid: location.id,
+        id: gidToNumericId(location.id),
+        name: location.name ?? "Unnamed company location",
+        group: normaliseGroup(location.metafield?.value),
+        role: assignment.role?.name ?? "unknown",
+      });
+    }
+
+    allowedLocations = Array.from(locationsByGid.values());
   } catch (error) {
     return json(
       {
@@ -157,39 +236,51 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     );
   }
 
-  let selectedLocationGid: string | null = null;
+  /*
+   * The browser supplies group=haben, but it is only a request hint.
+   * The server validates it against locations the authenticated Shopify
+   * customer is actually authorised to access.
+   */
+  const matchedLocations = allowedLocations.filter(
+    (location) => location.group === requestedGroup,
+  );
 
-  if (requestedLocationId) {
-    const matched = allowedLocations.find(
-      (location) => location.id === requestedLocationId,
-    );
-
-    if (!matched) {
-      return json(
-        {
-          ok: false,
-          error: "Unauthorized company location",
-          allowedLocations,
-        },
-        403,
-      );
-    }
-
-    selectedLocationGid = matched.gid;
-  } else if (allowedLocations.length === 1) {
-    selectedLocationGid = allowedLocations[0].gid;
-  } else {
+  if (!matchedLocations.length) {
     return json(
       {
         ok: false,
-        error: "Missing company_location_id",
+        error: "Unauthorized customer group",
+        group: requestedGroup,
         allowedLocations,
       },
-      400,
+      403,
     );
   }
 
-  const variantGids = requestedIds.map((id) => numericToGid("ProductVariant", id));
+  /*
+   * Contextual pricing requires one Shopify company location.
+   * A single group must therefore map to exactly one allowed location.
+   */
+  if (matchedLocations.length > 1) {
+    return json(
+      {
+        ok: false,
+        error: "Ambiguous customer group mapping",
+        group: requestedGroup,
+        message:
+          "More than one authorised company location uses this group. " +
+          "Each customer group must map to one company location for contextual pricing.",
+        allowedLocations: matchedLocations,
+      },
+      409,
+    );
+  }
+
+  const selectedLocationGid = matchedLocations[0].gid;
+
+  const variantGids = requestedIds.map((id) =>
+    numericToGid("ProductVariant", id),
+  );
 
   try {
     const priceResponse = await admin.graphql(CONTEXTUAL_PRICES_QUERY, {
@@ -202,11 +293,17 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     const priceJson = await priceResponse.json();
     const nodes = priceJson?.data?.nodes ?? [];
 
-    const result: Record<string, { price: number; compare_at_price?: number }> = {};
+    const result: Record<
+      string,
+      {
+        price: number;
+        compare_at_price?: number;
+      }
+    > = {};
 
-    for (let i = 0; i < requestedIds.length; i++) {
-      const sourceId = requestedIds[i];
-      const node = nodes[i];
+    for (let index = 0; index < requestedIds.length; index++) {
+      const sourceId = requestedIds[index];
+      const node = nodes[index];
 
       const amount = node?.contextualPricing?.price?.amount;
       const compareAt = node?.contextualPricing?.compareAtPrice?.amount;
@@ -214,7 +311,9 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
       if (amount != null) {
         result[sourceId] = {
           price: Number(amount),
-          ...(compareAt != null ? { compare_at_price: Number(compareAt) } : {}),
+          ...(compareAt != null
+            ? { compare_at_price: Number(compareAt) }
+            : {}),
         };
       }
     }
