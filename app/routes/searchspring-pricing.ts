@@ -127,11 +127,13 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   try {
     const auth = await unauthenticated.admin(shop);
     admin = auth.admin;
-  } catch (error) {
-    return json(
-      {
-        ok: false,
-        error: "Could not create Admin API client",
+} catch (error) {
+  console.error("Could not create Admin API client", error);
+
+  return json(
+    {
+      ok: false,
+      error: "Could not create Admin API client",
         detail: error instanceof Error ? error.message : String(error),
         hint: "Make sure the app is installed on this store and the app is running.",
       },
@@ -225,11 +227,13 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     }
 
     allowedLocations = Array.from(locationsByGid.values());
-  } catch (error) {
-    return json(
-      {
-        ok: false,
-        error: "Could not load B2B location access",
+} catch (error) {
+  console.error("Could not load B2B location access", error);
+
+  return json(
+    {
+      ok: false,
+      error: "Could not load B2B location access",
         detail: error instanceof Error ? error.message : String(error),
       },
       500,
@@ -319,11 +323,13 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
     }
 
     return json(result);
-  } catch (error) {
-    return json(
-      {
-        ok: false,
-        error: "Failed to load contextual prices",
+ } catch (error) {
+  console.error("Failed to load contextual prices", error);
+
+  return json(
+    {
+      ok: false,
+      error: "Failed to load contextual prices",
         detail: error instanceof Error ? error.message : String(error),
       },
       500,
