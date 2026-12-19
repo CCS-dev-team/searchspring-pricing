@@ -157,6 +157,22 @@ const LOCATIONS_BY_GROUP_QUERY = `#graphql
   }
 `;
 
+function resolveGroupFromEnv(group: string): string | null {
+  const raw = process.env.COMPANY_LOCATION_MAP;
+  if (!raw) return null;
+  try {
+    const map = JSON.parse(raw) as Record<string, string>;
+    const wanted = group.trim().toUpperCase();
+    for (const [key, value] of Object.entries(map)) {
+      if (key.trim().toUpperCase() === wanted) return value;
+    }
+  } catch {
+    console.error("[ss-pricing] COMPANY_LOCATION_MAP is not valid JSON");
+  }
+  return null;
+}
+
+
 async function resolveGroupToLocations(
   run: GraphQLRunner,
   group: string,
@@ -284,20 +300,27 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
   }
 
   // Resolve which company location to price against.
-  let locationGid: string | null = null;
+   let locationGid: string | null = null;
 
   if (locationIdParam) {
     locationGid = toGid("CompanyLocation", locationIdParam);
   } else if (group) {
-    const matches = await resolveGroupToLocations(run, group);
-    if (matches.length === 1) {
-      locationGid = matches[0];
-    } else if (matches.length > 1) {
-      // Ambiguous group: price against the first mapped location and log loudly.
-      locationGid = matches[0];
-      console.warn(`[ss-pricing] group "${group}" maps to ${matches.length} locations, using first`);
+    const mapped = resolveGroupFromEnv(group);
+    if (mapped) {
+      locationGid = toGid("CompanyLocation", mapped);
+    } else {
+      const matches = await resolveGroupToLocations(run, group);
+      if (matches.length) {
+        locationGid = matches[0];
+        if (matches.length > 1) {
+          console.warn(
+            `[ss-pricing] group "${group}" matched ${matches.length} locations, using ${matches[0]}`,
+          );
+        }
+      }
     }
   }
+
 
   if (!locationGid) {
     console.warn(
