@@ -312,34 +312,28 @@ export const loader = async ({ request }: LoaderFunctionArgs) => {
 
   try {
     const prices = await fetchPrices(run, variantIds, locationGid);
+
     if (debug) {
+      const resolvedLocationGids = group ? await resolveGroupToLocations(run, group) : [];
       return ok({
         ok: true,
         mode: "debug",
         shop,
         group,
-        locationGid,
+        companyLocationId: locationGid,
+        resolvedLocationGids,
         requestedIds: variantIds,
         prices,
       });
     }
+
     return ok(prices);
   } catch (error) {
     console.error(
       "[ss-pricing] price fetch failed:",
       error instanceof Error ? error.message : String(error),
     );
-    if (debug) {
-  const matches = group ? await resolveGroupToLocations(run, group) : [];
-  return ok({
-    ok: true,
-    mode: "debug",
-    shop,
-    group,
-    resolvedLocationGids: matches,
-    prices,
-  });
-}
-    return ok({});
+    return ok(debug ? { ok: false, error: "price_fetch_failed" } : {});
   }
 };
+
